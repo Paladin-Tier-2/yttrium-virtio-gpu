@@ -8,6 +8,7 @@
 
 #include "helper.h"
 #include "viogpu.h"
+#include "edid_timings.h"
 
 class VioGpuAdapter;
 class VioGpuAllocation;
@@ -75,14 +76,11 @@ class VioGpuVidPN
     BOOLEAN GpuObjectAttach(UINT res_id, VioGpuObj *obj);
     PBYTE GetEdidData(UINT Idx);
 
-    PBYTE GetCTA861Data(void);
+    ULONG GetEdidSize() const { return m_edidSize; }
     void SetVideoModeInfo(UINT Idx, PVIOGPU_DISP_MODE pModeInfo);
     BOOLEAN GetDisplayInfo(void);
     int ProcessEdid(void);
-    void FixEdid(void);
-    BOOLEAN GetEdids(void);
-    int AddEdidModes(void);
-    BOOLEAN UpdateModes(USHORT xres, USHORT yres, int &cnt);
+    void AddMode(USHORT width, USHORT height, USHORT rate, int &count);
     void SetCustomDisplay(_In_ USHORT xres, _In_ USHORT yres);
 
     NTSTATUS EscapeCustomResoulution(VIOGPU_DISP_MODE *resolution);
@@ -144,8 +142,9 @@ class VioGpuVidPN
     PUSHORT m_ModeNumbers;
     USHORT m_CurrentModeIndex;
     USHORT m_CustomModeIndex;
-    BYTE m_EDIDs[MAX_CHILDREN][EDID_RAW_BLOCK_SIZE];
-    BOOLEAN m_bEDID;
+    BYTE m_edid[sizeof(GPU_RESP_EDID::edid)] = {};
+    ULONG m_edidSize = 0;
+    EDID_MODE m_modes[128] = {};
 
     DXGK_DISPLAY_INFORMATION m_SystemDisplayInfo;
     D3DDDI_VIDEO_PRESENT_SOURCE_ID m_SystemDisplaySourceId;

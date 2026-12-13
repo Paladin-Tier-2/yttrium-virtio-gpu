@@ -596,7 +596,11 @@ NTSTATUS VioGpuVidPN::GetModeList(DXGK_DISPLAY_INFORMATION *pDispInfo)
     for (USHORT indx = 0; indx < ModeCount - 1; indx++)
     {
 
-        PVIOGPU_DISP_MODE pModeInfo = &gpu_disp_modes[indx];
+        const EDID_MODE &timing = m_modes[indx];
+        VIOGPU_DISP_MODE size = {};
+        size.XResolution = timing.XResolution;
+        size.YResolution = timing.YResolution;
+        PVIOGPU_DISP_MODE pModeInfo = &size;
 
         DbgPrint(TRACE_LEVEL_INFORMATION,
                  ("%s: modes[%d] x_res = %d, y_res = %d\n",
@@ -607,7 +611,8 @@ NTSTATUS VioGpuVidPN::GetModeList(DXGK_DISPLAY_INFORMATION *pDispInfo)
 
         m_ModeNumbers[indx] = indx;
         SetVideoModeInfo(indx, pModeInfo);
-        if (pModeInfo->XResolution == NOM_WIDTH_SIZE && pModeInfo->YResolution == NOM_HEIGHT_SIZE)
+        m_ModeInfo[indx].Frequency = timing.RefreshRate;
+        if (timing.RefreshRate == 60 && pModeInfo->XResolution == NOM_WIDTH_SIZE && pModeInfo->YResolution == NOM_HEIGHT_SIZE)
         {
             m_CurrentModeIndex = indx;
             DbgPrint(TRACE_LEVEL_FATAL,
@@ -913,6 +918,10 @@ NTSTATUS VioGpuVidPN::AddSingleSourceMode(_In_ CONST DXGK_VIDPNSOURCEMODESET_INT
     for (ULONG idx = 0; idx < GetModeCount(); ++idx)
     {
         PVIDEO_MODE_INFORMATION pModeInfo = &m_ModeInfo[idx];
+        if (pModeInfo->Frequency != 60)
+        {
+            continue;
+        }
         // Expose both BGRA and RGBA source formats so DXGI callers asking
         // for DXGI_FORMAT_R8G8B8A8_UNORM can receive non-empty mode lists.
         D3DDDIFORMAT pixelFormats[] = {D3DDDIFMT_A8R8G8B8, D3DDDIFMT_A8B8G8R8};
@@ -974,20 +983,10 @@ VOID VioGpuVidPN::BuildVideoSignalInfo(D3DKMDT_VIDEO_SIGNAL_INFO *pVideoSignalIn
     pVideoSignalInfo->TotalSize.cy = pModeInfo->VisScreenHeight;
     pVideoSignalInfo->ActiveSize = pVideoSignalInfo->TotalSize;
 
-#if 1
-    pVideoSignalInfo->VSyncFreq.Numerator = 148500000;
-    pVideoSignalInfo->VSyncFreq.Denominator = 2475000;
-    pVideoSignalInfo->HSyncFreq.Numerator = 67500;
-    pVideoSignalInfo->HSyncFreq.Denominator = 1;
-    pVideoSignalInfo->PixelRate = 148500000;
-#else
-
-    pVideoSignalInfo->VSyncFreq.Numerator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    pVideoSignalInfo->VSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    pVideoSignalInfo->HSyncFreq.Numerator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    pVideoSignalInfo->HSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    pVideoSignalInfo->PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-#endif
+    const ULONG rate = pModeInfo->Frequency;
+    pVideoSignalInfo->VSyncFreq = {rate, 1};
+    pVideoSignalInfo->HSyncFreq = {pVideoSignalInfo->TotalSize.cy * rate, 1};
+    pVideoSignalInfo->PixelRate = (SIZE_T)pVideoSignalInfo->TotalSize.cx * pVideoSignalInfo->TotalSize.cy * rate;
     pVideoSignalInfo->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
 }
 
@@ -999,7 +998,6 @@ NTSTATUS VioGpuVidPN::AddSingleTargetMode(_In_ CONST DXGK_VIDPNTARGETMODESET_INT
     PAGED_CODE();
 
     DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
-    UNREFERENCED_PARAMETER(pVidPnPinnedSourceModeInfo);
     UNREFERENCED_PARAMETER(SourceId);
 
     D3DKMDT_VIDPN_TARGET_MODE *pVidPnTargetModeInfo = NULL;
@@ -1008,6 +1006,14 @@ NTSTATUS VioGpuVidPN::AddSingleTargetMode(_In_ CONST DXGK_VIDPNTARGETMODESET_INT
     for (UINT ModeIndex = 0; ModeIndex < GetModeCount(); ++ModeIndex)
     {
         PVIDEO_MODE_INFORMATION pModeInfo = &m_ModeInfo[ModeIndex];
+        if (pVidPnPinnedSourceModeInfo)
+        {
+            const auto &size = pVidPnPinnedSourceModeInfo->Format.Graphics.PrimSurfSize;
+            if (size.cx != pModeInfo->VisScreenWidth || size.cy != pModeInfo->VisScreenHeight)
+            {
+                continue;
+            }
+        }
         pVidPnTargetModeInfo = NULL;
         Status = pVidPnTargetModeSetInterface->pfnCreateNewModeInfo(hVidPnTargetModeSet, &pVidPnTargetModeInfo);
         if (!NT_SUCCESS(Status))
@@ -1020,8 +1026,9 @@ NTSTATUS VioGpuVidPN::AddSingleTargetMode(_In_ CONST DXGK_VIDPNTARGETMODESET_INT
         }
         BuildVideoSignalInfo(&pVidPnTargetModeInfo->VideoSignalInfo, pModeInfo);
 
-        pVidPnTargetModeInfo->Preference = D3DKMDT_MP_NOTPREFERRED; // TODO: another logic for prefferred mode. Maybe
-                                                                    // the pinned source mode
+        pVidPnTargetModeInfo->Preference = ModeIndex == m_CustomModeIndex
+                                                ? D3DKMDT_MP_PREFERRED
+                                                : D3DKMDT_MP_NOTPREFERRED;
 
         Status = pVidPnTargetModeSetInterface->pfnAddMode(hVidPnTargetModeSet, pVidPnTargetModeInfo);
         if (!NT_SUCCESS(Status))
@@ -1660,7 +1667,7 @@ PBYTE VioGpuVidPN::GetEdidData(UINT Id)
 {
     PAGED_CODE();
 
-    return m_bEDID ? m_EDIDs[Id] : (PBYTE)(g_gpu_edid);
+    return Id == 0 && m_edidSize ? m_edid : NULL;
 }
 
 BOOLEAN VioGpuVidPN::GetDisplayInfo(void)
@@ -1690,264 +1697,69 @@ BOOLEAN VioGpuVidPN::GetDisplayInfo(void)
     return TRUE;
 }
 
+void VioGpuVidPN::AddMode(USHORT width, USHORT height, USHORT rate, int &count)
+{
+    if (width < MIN_WIDTH_SIZE || height < MIN_HEIGHT_SIZE || count >= (int)ARRAYSIZE(m_modes))
+    {
+        return;
+    }
+    for (int i = 0; i < count; ++i)
+    {
+        const EDID_MODE &mode = m_modes[i];
+        if (mode.XResolution == width && mode.YResolution == height && mode.RefreshRate == rate)
+        {
+            return;
+        }
+    }
+    m_modes[count++] = {width, height, rate};
+}
+
 int VioGpuVidPN::ProcessEdid(void)
 {
     PAGED_CODE();
 
-    if (virtio_is_feature_enabled(m_pAdapter->m_u64HostFeatures, VIRTIO_GPU_F_EDID))
+    // Yttrium exposes one accelerated target. Read the entire reply because
+    // large pixel clocks use DisplayID after the base and CTA blocks.
+    PGPU_VBUFFER buf = NULL;
+    m_edidSize = 0;
+    if (virtio_is_feature_enabled(m_pAdapter->m_u64HostFeatures, VIRTIO_GPU_F_EDID) &&
+        m_pAdapter->ctrlQueue.AskEdidInfo(&buf, 0) &&
+        m_pAdapter->ctrlQueue.GetEdidInfo(buf, 0, m_edid, sizeof(m_edid)))
     {
-        GetEdids();
+        m_edidSize = EdidValidSize(m_edid, sizeof(m_edid));
     }
-    else
+    if (buf)
     {
-        FixEdid();
+        m_pAdapter->ctrlQueue.ReleaseBuffer(buf);
     }
-    return AddEdidModes();
-}
-
-BOOLEAN VioGpuVidPN::UpdateModes(USHORT xres, USHORT yres, int &cnt)
-{
-    int idx = 0;
-
-    if ((xres < MIN_WIDTH_SIZE) || (yres < MIN_HEIGHT_SIZE))
+    if (!m_edidSize)
     {
-        return FALSE;
+        RtlCopyMemory(m_edid, g_gpu_edid, EDID_BLOCK_SIZE);
+        m_edidSize = EDID_BLOCK_SIZE;
     }
+    m_edid[EDID_OFFSET_EXTENSIONS] = (UCHAR)(m_edidSize / EDID_BLOCK_SIZE - 1);
+    EdidSetChecksum(m_edid);
 
-    for (; idx < cnt; idx++)
+    EDID_MODE timings[128], preferred = {};
+    ULONG n = EdidGetModes(m_edid, m_edidSize, timings, ARRAYSIZE(timings), &preferred);
+    int count = 0;
+    AddMode(MIN_WIDTH_SIZE, MIN_HEIGHT_SIZE, 60, count);
+    AddMode(NOM_WIDTH_SIZE, NOM_HEIGHT_SIZE, 60, count);
+    // Keep source sizes independent of refresh. Reserve space for the
+    // compatible 60 Hz choices before adding faster target timings.
+    for (ULONG i = 0; i < n; ++i)
     {
-        if ((gpu_disp_modes[idx].XResolution == xres) && (gpu_disp_modes[idx].YResolution == yres))
+        AddMode(timings[i].XResolution, timings[i].YResolution, 60, count);
+    }
+    for (ULONG i = 0; i < n; ++i)
+    {
+        const EDID_MODE &mode = timings[i];
+        if (mode.RefreshRate > 60 && mode.RefreshRate <= 240)
         {
-            return FALSE;
+            AddMode(mode.XResolution, mode.YResolution, mode.RefreshRate, count);
         }
     }
-    gpu_disp_modes[idx].XResolution = xres;
-    gpu_disp_modes[idx].YResolution = yres;
-    cnt++;
-    return TRUE;
-}
-
-void VioGpuVidPN::FixEdid(void)
-{
-    PAGED_CODE();
-
-    UCHAR Sum = 0;
-    PUCHAR buf = GetEdidData(0);
-    ;
-    PEDID_DATA_V1 pdata = (PEDID_DATA_V1)buf;
-    pdata->MaximumHorizontalImageSize[0] = 0;
-    pdata->MaximumVerticallImageSize[0] = 0;
-    pdata->ExtensionFlag[0] = 0;
-    pdata->Checksum[0] = 0;
-    for (ULONG i = 0; i < EDID_V1_BLOCK_SIZE; i++)
-    {
-        Sum += buf[i];
-    }
-    pdata->Checksum[0] = -Sum;
-}
-
-PBYTE VioGpuVidPN::GetCTA861Data(void)
-{
-    PAGED_CODE();
-    if (m_bEDID)
-    {
-        PEDID_DATA_V1 edid_data = (PEDID_DATA_V1)m_EDIDs[0];
-        if (edid_data->ExtensionFlag[0] > 0)
-        {
-            PEDID_CTA_861 cta_data = (PEDID_CTA_861)(m_EDIDs[0] + EDID_V1_BLOCK_SIZE);
-            if (cta_data->ExtentionTag[0] >= 2 && cta_data->Revision[0] >= 3)
-            {
-                return (PBYTE)cta_data;
-            }
-        }
-    }
-    return NULL;
-}
-
-BOOLEAN VioGpuVidPN::GetEdids(void)
-{
-    PAGED_CODE();
-
-    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
-
-    PGPU_VBUFFER vbuf = NULL;
-
-    for (UINT32 i = 0; i < m_pAdapter->m_u32NumScanouts; i++)
-    {
-        vbuf = NULL;
-        if (m_pAdapter->ctrlQueue.AskEdidInfo(&vbuf, i) && m_pAdapter->ctrlQueue.GetEdidInfo(vbuf, i, m_EDIDs[i]))
-        {
-            m_bEDID = TRUE;
-        }
-        if (vbuf)
-        {
-            m_pAdapter->ctrlQueue.ReleaseBuffer(vbuf);
-        }
-    }
-
-    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
-    return TRUE;
-}
-
-int VioGpuVidPN::AddEdidModes(void)
-{
-    PAGED_CODE();
-    PEDID_DATA_V1 edid_data = (PEDID_DATA_V1)(GetEdidData(0));
-    ESTABLISHED_TIMINGS_1_2 est_timing_1_2 = edid_data->EstablishedTimings;
-    MANUFACTURER_TIMINGS manufact_timing = edid_data->ManufacturerTimings;
-    int modecount = 0;
-
-    UpdateModes(MIN_WIDTH_SIZE, MIN_HEIGHT_SIZE, modecount);
-    UpdateModes(NOM_WIDTH_SIZE, NOM_HEIGHT_SIZE, modecount);
-    if (est_timing_1_2.Timing_800x600_60 || est_timing_1_2.Timing_800x600_56 || est_timing_1_2.Timing_800x600_75 ||
-        est_timing_1_2.Timing_800x600_72)
-    {
-        UpdateModes(800, 600, modecount);
-    }
-    if (est_timing_1_2.Timing_720x400_88 || est_timing_1_2.Timing_720x400_70)
-    {
-        UpdateModes(720, 400, modecount);
-    }
-    if (est_timing_1_2.Timing_832x624_75)
-    {
-        UpdateModes(832, 624, modecount);
-    }
-    if (est_timing_1_2.Timing_1280x1024_75)
-    {
-        UpdateModes(1280, 1024, modecount);
-    }
-    if (manufact_timing.Timing_1152x870_75)
-    {
-        UpdateModes(1152, 870, modecount);
-    }
-    PSTANDARD_TIMING_DESCRIPTOR standard_timing = edid_data->StandardTimings;
-    for (int i = 0; i < 8; i++, standard_timing++)
-    {
-        VIOGPU_DISP_MODE mode{0};
-        if (GetStandardTimingResolution(standard_timing, &mode))
-        {
-            UpdateModes(mode.XResolution, mode.YResolution, modecount);
-        }
-    }
-    if (edid_data->Revision[0] == 4)
-    {
-        PEDID_DETAILED_DESCRIPTOR detailed_desc = edid_data->EDIDDetailedTimings;
-        for (int i = 0; i < 4; i++, detailed_desc++)
-        {
-            if (detailed_desc->PixelClock == 0)
-            {
-                PEDID_DISPLAY_DESCRIPTOR disp = (PEDID_DISPLAY_DESCRIPTOR)detailed_desc;
-                if (disp->Tag == 0xF7 && disp->Reserved1 == 0)
-                {
-                    PESTABLISHED_TIMINGS_3 est_timing_3 = (PESTABLISHED_TIMINGS_3)disp->Data;
-                    if (est_timing_3->Timing_640x350_85)
-                    {
-                        UpdateModes(640, 350, modecount);
-                    }
-                    if (est_timing_3->Timing_640x400_85)
-                    {
-                        UpdateModes(640, 400, modecount);
-                    }
-                    if (est_timing_3->Timing_640x480_85)
-                    {
-                        UpdateModes(640, 480, modecount);
-                    }
-                    if (est_timing_3->Timing_720x400_85)
-                    {
-                        UpdateModes(720, 400, modecount);
-                    }
-                    if (est_timing_3->Timing_800x600_85)
-                    {
-                        UpdateModes(800, 600, modecount);
-                    }
-                    if (est_timing_3->Timing_848x480_60)
-                    {
-                        UpdateModes(848, 480, modecount);
-                    }
-                    if (est_timing_3->Timing_1024x768_85)
-                    {
-                        UpdateModes(1024, 768, modecount);
-                    }
-                    if (est_timing_3->Timing_1152x864_75)
-                    {
-                        UpdateModes(1152, 864, modecount);
-                    }
-                    if (est_timing_3->Timing_1280x768_60 || est_timing_3->Timing_1280x768_60_RB ||
-                        est_timing_3->Timing_1280x768_75 || est_timing_3->Timing_1280x768_85)
-                    {
-                        UpdateModes(1280, 768, modecount);
-                    }
-                    if (est_timing_3->Timing_1280x960_60 || est_timing_3->Timing_1280x960_85)
-                    {
-                        UpdateModes(1280, 960, modecount);
-                    }
-                    if (est_timing_3->Timing_1280x1024_60 || est_timing_3->Timing_1280x1024_85)
-                    {
-                        UpdateModes(1280, 1024, modecount);
-                    }
-                    if (est_timing_3->Timing_1360x768_60)
-                    {
-                        UpdateModes(1360, 768, modecount);
-                    }
-                    if (est_timing_3->Timing_1400x1050_60 || est_timing_3->Timing_1400x1050_60_RB ||
-                        est_timing_3->Timing_1400x1050_75 || est_timing_3->Timing_1400x1050_85)
-                    {
-                        UpdateModes(1400, 1050, modecount);
-                    }
-                    if (est_timing_3->Timing_1440x900_60 || est_timing_3->Timing_1440x900_60_RB ||
-                        est_timing_3->Timing_1440x900_75 || est_timing_3->Timing_1440x900_85)
-                    {
-                        UpdateModes(1440, 900, modecount);
-                    }
-                    if (est_timing_3->Timing_1600x1200_60 || est_timing_3->Timing_1600x1200_65 ||
-                        est_timing_3->Timing_1600x1200_70 || est_timing_3->Timing_1600x1200_75 ||
-                        est_timing_3->Timing_1600x1200_85)
-                    {
-                        UpdateModes(1600, 1200, modecount);
-                    }
-                    if (est_timing_3->Timing_1680x1050_60 || est_timing_3->Timing_1680x1050_60_RB ||
-                        est_timing_3->Timing_1680x1050_75 || est_timing_3->Timing_1680x1050_85)
-                    {
-                        UpdateModes(1680, 1050, modecount);
-                    }
-                    if (est_timing_3->Timing_1792x1344_60 || est_timing_3->Timing_1792x1344_75)
-                    {
-                        UpdateModes(1792, 1344, modecount);
-                    }
-                    if (est_timing_3->Timing_1856x1392_60 || est_timing_3->Timing_1856x1392_75)
-                    {
-                        UpdateModes(1856, 1392, modecount);
-                    }
-                    if (est_timing_3->Timing_1920x1200_60 || est_timing_3->Timing_1920x1200_60_RB ||
-                        est_timing_3->Timing_1920x1200_75 || est_timing_3->Timing_1920x1200_85)
-                    {
-                        UpdateModes(1920, 1200, modecount);
-                    }
-                    if (est_timing_3->Timing_1920x1440_60 || est_timing_3->Timing_1920x1440_75)
-                    {
-                        UpdateModes(1920, 1440, modecount);
-                    }
-                }
-            }
-        }
-    }
-    PEDID_CTA_861 cta_data = (PEDID_CTA_861)GetCTA861Data();
-    if (cta_data && cta_data->DTDBegin[0] > 4)
-    {
-        int vics = (cta_data->DTDBegin[0] - 1) - 4;
-        for (int idx = 0; idx < vics; idx++)
-        {
-            VIOGPU_DISP_MODE mode{0};
-            USHORT vic_num = cta_data->Data[idx];
-            if (GetVICResolution(vic_num, &mode))
-            {
-                UpdateModes(mode.XResolution, mode.YResolution, modecount);
-            }
-        }
-    }
-
-    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
-    return modecount;
+    return count;
 }
 
 void VioGpuVidPN::SetVideoModeInfo(UINT Idx, PVIOGPU_DISP_MODE pModeInfo)
@@ -1959,6 +1771,7 @@ void VioGpuVidPN::SetVideoModeInfo(UINT Idx, PVIOGPU_DISP_MODE pModeInfo)
     pMode = &m_ModeInfo[Idx];
     pMode->Length = sizeof(VIDEO_MODE_INFORMATION);
     pMode->ModeIndex = Idx;
+    pMode->Frequency = 60;
     pMode->VisScreenWidth = pModeInfo->XResolution;
     pMode->VisScreenHeight = pModeInfo->YResolution;
     pMode->ScreenStride = (pModeInfo->XResolution * 4 + 3) & ~0x3;

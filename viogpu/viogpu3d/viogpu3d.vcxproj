@@ -445,6 +445,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\common\edid.cpp" />
+    <ClCompile Include="..\common\edid_timings.cpp" />
     <ClCompile Include="..\common\viogpu_idr.cpp" />
     <ClCompile Include="..\common\viogpu_pci.cpp" />
     <ClCompile Include="..\common\viogpu_queue.cpp" />
