@@ -12,8 +12,7 @@
 #include "edid.h"
 #include "trace.h"
 
-static const LONGLONG kVsyncPeriod100ns = 166666LL; // 60 Hz
-static const LONGLONG kVsyncMaxLead100ns = 333333LL;
+#include "viogpu_timing.h"
 
 PAGED_CODE_SEG_BEGIN
 
@@ -35,9 +34,6 @@ VioGpuVidPN::VioGpuVidPN(VioGpuAdapter *adapter)
 
     m_SystemDisplaySourceId = D3DDDI_ID_UNINITIALIZED;
     KeInitializeSpinLock(&m_vsyncTimerLock);
-    KeInitializeTimerEx(&m_vsyncNotifyTimer, SynchronizationTimer);
-    KeInitializeDpc(&m_vsyncNotifyDpc, VioGpuVidPN::VsyncNotifyTimerDpc, this);
-
     DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
 }
 
@@ -126,8 +122,7 @@ NTSTATUS VioGpuVidPN::Start(ULONG *pNumberOfViews, ULONG *pNumberOfChildren)
     InterlockedExchange(&m_sourceAddressQueueTail, 0);
     InterlockedExchange(&m_sourceQueueFullCount, 0);
 
-    StartVsyncTimer();
-    return Status;
+    return StartVsyncTimer();
 }
 
 NTSTATUS VioGpuVidPN::Stop(void)
@@ -184,6 +179,29 @@ void VioGpuVidPN::Powerdown()
     DestroyFrameBufferObj(TRUE);
     m_CurrentModes[0].Flags.FrameBufferIsActive = FALSE;
     m_CurrentModes[0].FrameBuffer.Ptr = NULL;
+}
+
+// A WDDM source mode gives the surface size, but only the pinned target
+// carries the rate selected in Windows. Release both handles before applying it.
+static NTSTATUS PinnedRefresh(D3DKMDT_HVIDPN vidPn, const DXGK_VIDPN_INTERFACE *api,
+                              D3DDDI_VIDEO_PRESENT_TARGET_ID target, ULONG &rate)
+{
+    D3DKMDT_HVIDPNTARGETMODESET set = 0;
+    const DXGK_VIDPNTARGETMODESET_INTERFACE *modes = NULL;
+    NTSTATUS status = api->pfnAcquireTargetModeSet(vidPn, target, &set, &modes);
+    if (!NT_SUCCESS(status))
+    {
+        return status;
+    }
+    const D3DKMDT_VIDPN_TARGET_MODE *mode = NULL;
+    status = modes->pfnAcquirePinnedModeInfo(set, &mode);
+    if (NT_SUCCESS(status) && mode)
+    {
+        rate = VioGpuTiming::RefreshRateOf(mode->VideoSignalInfo.VSyncFreq);
+        status = modes->pfnReleaseModeInfo(set, mode);
+    }
+    NTSTATUS released = api->pfnReleaseTargetModeSet(vidPn, set);
+    return NT_SUCCESS(status) ? released : status;
 }
 
 NTSTATUS VioGpuVidPN::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN *CONST pCommitVidPn)
@@ -342,6 +360,12 @@ NTSTATUS VioGpuVidPN::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN *CONST pCommitV
             goto CommitVidPnExit;
         }
 
+        ULONG rate = 60;
+        Status = PinnedRefresh(pCommitVidPn->hFunctionalVidPn, pVidPnInterface, TargetId, rate);
+        if (!NT_SUCCESS(Status))
+        {
+            goto CommitVidPnExit;
+        }
         Status = SetSourceModeAndPath(pPinnedVidPnSourceModeInfo, pVidPnPresentPath);
         if (!NT_SUCCESS(Status))
         {
@@ -359,6 +383,7 @@ NTSTATUS VioGpuVidPN::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN *CONST pCommitV
             goto CommitVidPnExit;
         }
         pVidPnPresentPath = NULL;
+        CommitTiming(rate, pPinnedVidPnSourceModeInfo->Format.Graphics.PrimSurfSize.cy);
     }
 
 CommitVidPnExit:
@@ -1807,45 +1832,69 @@ PAGED_CODE_SEG_END
 #pragma code_seg(push)
 #pragma code_seg()
 
-VOID VioGpuVidPN::StartVsyncTimer(void)
+NTSTATUS VioGpuVidPN::StartVsyncTimer()
 {
-    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
-
-    if (!m_timerRes)
+    PAGED_CODE();
+    PEX_TIMER timer = ExAllocateTimer(VsyncTick, this, EX_TIMER_HIGH_RESOLUTION);
+    if (!timer)
     {
-        m_timerRes = ExSetTimerResolution(10000, TRUE);
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    LARGE_INTEGER now;
-    LARGE_INTEGER due;
-    KeQuerySystemTime(&now);
-    next_vsync_time.QuadPart = now.QuadPart + kVsyncPeriod100ns;
-    due.QuadPart = -kVsyncPeriod100ns;
-
-    KIRQL oldIrql;
-    KeAcquireSpinLock(&m_vsyncTimerLock, &oldIrql);
-    InterlockedExchange(&m_shouldFlipStop, 0);
-    KeSetTimerEx(&m_vsyncNotifyTimer, due, 0, &m_vsyncNotifyDpc);
-    KeReleaseSpinLock(&m_vsyncTimerLock, oldIrql);
+    KIRQL irql;
+    KeAcquireSpinLock(&m_vsyncTimerLock, &irql);
+    if (!m_timer)
+    {
+        m_timer = timer;
+        LONG64 now = VioGpuTiming::InterruptTime();
+        m_due = VioGpuTiming::NextVSync(now, VioGpuTiming::Period(RefreshRate()));
+        ExSetTimer(timer, now - m_due, 0, NULL);
+        timer = NULL;
+    }
+    KeReleaseSpinLock(&m_vsyncTimerLock, irql);
+    if (timer)
+    {
+        ExDeleteTimer(timer, TRUE, TRUE, NULL);
+    }
+    return STATUS_SUCCESS;
 }
 
-VOID VioGpuVidPN::StopVsyncTimer(void)
+VOID VioGpuVidPN::StopVsyncTimer()
 {
-    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
-
-    KIRQL oldIrql;
-    KeAcquireSpinLock(&m_vsyncTimerLock, &oldIrql);
-    InterlockedExchange(&m_shouldFlipStop, 1);
-    KeCancelTimer(&m_vsyncNotifyTimer);
-    KeReleaseSpinLock(&m_vsyncTimerLock, oldIrql);
-
-    KeFlushQueuedDpcs();
-
-    if (m_timerRes)
+    PAGED_CODE();
+    KIRQL irql;
+    KeAcquireSpinLock(&m_vsyncTimerLock, &irql);
+    PEX_TIMER timer = m_timer;
+    m_timer = NULL;
+    KeReleaseSpinLock(&m_vsyncTimerLock, irql);
+    // Wait outside the spin lock. A tick may still be submitting the
+    // flip and interrupt NOP when the adapter begins powering down.
+    if (timer)
     {
-        ExSetTimerResolution(m_timerRes, FALSE);
-        m_timerRes = 0;
+        ExDeleteTimer(timer, TRUE, TRUE, NULL);
     }
+}
+
+void VioGpuVidPN::CommitTiming(ULONG rate, ULONG lines)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&m_vsyncTimerLock, &irql);
+    m_lines = lines;
+    if (InterlockedExchange(&m_refreshRate, (LONG)rate) != (LONG)rate && m_timer)
+    {
+        LONG64 now = VioGpuTiming::InterruptTime();
+        m_due = VioGpuTiming::NextVSync(now, VioGpuTiming::Period(rate));
+        ExSetTimer(m_timer, now - m_due, 0, NULL);
+    }
+    KeReleaseSpinLock(&m_vsyncTimerLock, irql);
+}
+
+void VioGpuVidPN::GetScanLine(DXGKARG_GETSCANLINE *result)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&m_vsyncTimerLock, &irql);
+    VioGpuTiming::ScanLine(result, VioGpuTiming::InterruptTime(), RefreshRate(), m_lines);
+    KeReleaseSpinLock(&m_vsyncTimerLock, irql);
 }
 
 void VioGpuVidPN::Flip()
@@ -1899,54 +1948,35 @@ BOOLEAN VioGpuVidPN::DequeueSourceAddress(PHYSICAL_ADDRESS *address)
     return TRUE;
 }
 
-void VioGpuVidPN::VsyncNotifyTimerDpc(KDPC *dpc, PVOID deferredContext, PVOID systemArg1, PVOID systemArg2)
+void VioGpuVidPN::VsyncTick(PEX_TIMER timer, PVOID context)
 {
-    UNREFERENCED_PARAMETER(dpc);
-    UNREFERENCED_PARAMETER(systemArg1);
-    UNREFERENCED_PARAMETER(systemArg2);
-
-    VioGpuVidPN *vidpn = reinterpret_cast<VioGpuVidPN *>(deferredContext);
-    if (!vidpn || InterlockedCompareExchange(&vidpn->m_shouldFlipStop, 0, 0) != 0)
+    auto vidpn = static_cast<VioGpuVidPN *>(context);
+    KeAcquireSpinLockAtDpcLevel(&vidpn->m_vsyncTimerLock);
+    if (timer != vidpn->m_timer)
     {
+        KeReleaseSpinLockFromDpcLevel(&vidpn->m_vsyncTimerLock);
         return;
     }
-
-    LARGE_INTEGER now;
-    LARGE_INTEGER next;
-    KeQuerySystemTime(&now);
-
-    next.QuadPart = vidpn->next_vsync_time.QuadPart + kVsyncPeriod100ns;
-    if (next.QuadPart < now.QuadPart)
+    LONG64 now = VioGpuTiming::InterruptTime();
+    // A rate change can replace the deadline while the old tick is queued.
+    // Only the callback that reaches the current deadline owns this flip.
+    BOOLEAN due = now >= vidpn->m_due;
+    if (due)
     {
-        next.QuadPart = now.QuadPart + kVsyncPeriod100ns;
+        LONG64 period = VioGpuTiming::Period(vidpn->RefreshRate());
+        vidpn->m_due = VioGpuTiming::NextVSync(now + period / 2, period);
     }
-    else if (next.QuadPart > (now.QuadPart + kVsyncMaxLead100ns))
-    {
-        next.QuadPart = now.QuadPart + kVsyncPeriod100ns;
-    }
-    vidpn->next_vsync_time = next;
-
-    LARGE_INTEGER due;
-    due.QuadPart = next.QuadPart - now.QuadPart;
-    if (due.QuadPart <= 0 || due.QuadPart > kVsyncMaxLead100ns)
-    {
-        due.QuadPart = kVsyncPeriod100ns;
-    }
-    due.QuadPart = -due.QuadPart;
-
-    vidpn->Flip();
-    InterlockedExchange(&vidpn->m_vsync, 1);
-    // submit a NOP to trigger the ISR generate CRTC_VSYNC
-    vidpn->m_pAdapter->ctrlQueue.SubmitNop(NULL, NULL);
-
-    KeAcquireSpinLockAtDpcLevel(&vidpn->m_vsyncTimerLock);
-    if (InterlockedCompareExchange(&vidpn->m_shouldFlipStop, 0, 0) == 0)
-    {
-        KeSetTimerEx(&vidpn->m_vsyncNotifyTimer, due, 0, &vidpn->m_vsyncNotifyDpc);
-    }
+    ExSetTimer(timer, now - vidpn->m_due, 0, NULL);
     KeReleaseSpinLockFromDpcLevel(&vidpn->m_vsyncTimerLock);
-}
 
+    if (due)
+    {
+        vidpn->Flip();
+        InterlockedExchange(&vidpn->m_vsync, 1);
+        // Keep Yttrium's CRTC interrupt and queued primary addresses together.
+        vidpn->m_pAdapter->ctrlQueue.SubmitNop(NULL, NULL);
+    }
+}
 
 NTSTATUS VioGpuVidPN::SetVidPnSourceAddress(const DXGKARG_SETVIDPNSOURCEADDRESS *pSetVidPnSourceAddress)
 {

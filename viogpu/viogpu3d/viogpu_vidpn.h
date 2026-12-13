@@ -47,7 +47,7 @@ class VioGpuVidPN
     ~VioGpuVidPN();
 
     NTSTATUS Start(ULONG *pNumberOfViews, ULONG *pNumberOfChildren);
-    VOID StartVsyncTimer(void);
+    NTSTATUS StartVsyncTimer(void);
     VOID StopVsyncTimer(void);
     NTSTATUS Stop(void);
     NTSTATUS AcquirePostDisplayOwnership();
@@ -106,7 +106,9 @@ class VioGpuVidPN
                             _In_ INT PositionY);
 
     void Flip();
-    static void VsyncNotifyTimerDpc(KDPC *dpc, PVOID deferredContext, PVOID systemArg1, PVOID systemArg2);
+    static void VsyncTick(PEX_TIMER timer, PVOID context);
+    void GetScanLine(DXGKARG_GETSCANLINE *result);
+    ULONG RefreshRate() { return (ULONG)InterlockedCompareExchange(&m_refreshRate, 0, 0); }
     PHYSICAL_ADDRESS GetCurrentSourceAddress() const
     {
         return m_sourceAddress;
@@ -156,12 +158,12 @@ class VioGpuVidPN
     volatile LONG m_shouldFlip = 0;
 
 
-    volatile LONG m_shouldFlipStop = 1;
+    void CommitTiming(ULONG rate, ULONG lines);
     KSPIN_LOCK m_vsyncTimerLock;
-    KTIMER m_vsyncNotifyTimer;
-    KDPC m_vsyncNotifyDpc;
-    ULONG m_timerRes = 0;
-    LARGE_INTEGER next_vsync_time = {0};
+    PEX_TIMER m_timer = NULL;
+    volatile LONG m_refreshRate = 60;
+    ULONG m_lines = 1080;
+    LONG64 m_due = 0;
     /* kSourceAddressQueueSize must be power of 2 */
     static const LONG kSourceAddressQueueSize = 16;
     PHYSICAL_ADDRESS m_sourceAddressQueue[kSourceAddressQueueSize] = {};
