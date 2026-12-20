@@ -442,9 +442,12 @@
     <ClInclude Include="viogpu_shmem_allocator.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="viogpu_vidpn.h" />
+    <ClInclude Include="..\common\edid_timings.h" />
+    <ClInclude Include="viogpu_timing.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\common\edid.cpp" />
+    <ClCompile Include="..\common\edid_timings.cpp" />
     <ClCompile Include="..\common\viogpu_idr.cpp" />
     <ClCompile Include="..\common\viogpu_pci.cpp" />
     <ClCompile Include="..\common\viogpu_queue.cpp" />

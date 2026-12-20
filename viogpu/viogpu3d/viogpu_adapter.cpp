@@ -561,9 +561,13 @@ NTSTATUS VioGpuAdapter::SetPowerState(_In_ ULONG HardwareUid,
                         status = StartWorkThread();
                         if (NT_SUCCESS(status))
                         {
-                            vidpn.StartVsyncTimer();
+                            status = vidpn.StartVsyncTimer();
+                            if (!NT_SUCCESS(status))
+                            {
+                                StopWorkThread();
+                            }
                         }
-                        else
+                        if (!NT_SUCCESS(status))
                         {
                             VioGpuAdapterClose();
                         }
@@ -676,10 +680,10 @@ NTSTATUS VioGpuAdapter::QueryDeviceDescriptor(_In_ ULONG ChildUid, _Inout_ DXGK_
     {
         return STATUS_GRAPHICS_CHILD_DESCRIPTOR_NOT_SUPPORTED;
     }
-    else if (pDeviceDescriptor->DescriptorOffset < EDID_RAW_BLOCK_SIZE)
+    else if (pDeviceDescriptor->DescriptorOffset < vidpn.GetEdidSize())
     {
         ULONG len = min(pDeviceDescriptor->DescriptorLength,
-                        (EDID_RAW_BLOCK_SIZE - pDeviceDescriptor->DescriptorOffset));
+                        (vidpn.GetEdidSize() - pDeviceDescriptor->DescriptorOffset));
         RtlCopyMemory(pDeviceDescriptor->DescriptorBuffer, (edid + pDeviceDescriptor->DescriptorOffset), len);
         pDeviceDescriptor->DescriptorLength = len;
         return STATUS_SUCCESS;

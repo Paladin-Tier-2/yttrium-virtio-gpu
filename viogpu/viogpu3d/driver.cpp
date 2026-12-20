@@ -1343,8 +1343,11 @@ VioGpu3DDdiGetScanLine(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_GETSCANLINE *
         return STATUS_UNSUCCESSFUL;
     }
 
-    pGetScanLine->InVerticalBlank = FALSE;
-    pGetScanLine->ScanLine = 0;
+    if (pGetScanLine->VidPnTargetId >= MAX_CHILDREN)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    pAdapter->vidpn.GetScanLine(pGetScanLine);
     return STATUS_SUCCESS;
 }
 

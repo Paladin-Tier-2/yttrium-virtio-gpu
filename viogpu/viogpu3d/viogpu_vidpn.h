@@ -8,6 +8,7 @@
 
 #include "helper.h"
 #include "viogpu.h"
+#include "edid_timings.h"
 
 class VioGpuAdapter;
 class VioGpuAllocation;
@@ -46,7 +47,7 @@ class VioGpuVidPN
     ~VioGpuVidPN();
 
     NTSTATUS Start(ULONG *pNumberOfViews, ULONG *pNumberOfChildren);
-    VOID StartVsyncTimer(void);
+    NTSTATUS StartVsyncTimer(void);
     VOID StopVsyncTimer(void);
     NTSTATUS Stop(void);
     NTSTATUS AcquirePostDisplayOwnership();
@@ -75,14 +76,11 @@ class VioGpuVidPN
     BOOLEAN GpuObjectAttach(UINT res_id, VioGpuObj *obj);
     PBYTE GetEdidData(UINT Idx);
 
-    PBYTE GetCTA861Data(void);
-    void SetVideoModeInfo(UINT Idx, PVIOGPU_DISP_MODE pModeInfo);
+    ULONG GetEdidSize() const { return m_edidSize; }
+    void SetVideoModeInfo(UINT Idx, const EDID_MODE &timing);
     BOOLEAN GetDisplayInfo(void);
     int ProcessEdid(void);
-    void FixEdid(void);
-    BOOLEAN GetEdids(void);
-    int AddEdidModes(void);
-    BOOLEAN UpdateModes(USHORT xres, USHORT yres, int &cnt);
+    void AddMode(USHORT width, USHORT height, USHORT rate, int &count);
     void SetCustomDisplay(_In_ USHORT xres, _In_ USHORT yres);
 
     NTSTATUS EscapeCustomResoulution(VIOGPU_DISP_MODE *resolution);
@@ -108,7 +106,9 @@ class VioGpuVidPN
                             _In_ INT PositionY);
 
     void Flip();
-    static void VsyncNotifyTimerDpc(KDPC *dpc, PVOID deferredContext, PVOID systemArg1, PVOID systemArg2);
+    static void VsyncTick(PEX_TIMER timer, PVOID context);
+    void GetScanLine(DXGKARG_GETSCANLINE *result);
+    ULONG RefreshRate() { return (ULONG)InterlockedCompareExchange(&m_refreshRate, 0, 0); }
     PHYSICAL_ADDRESS GetCurrentSourceAddress() const
     {
         return m_sourceAddress;
@@ -144,8 +144,9 @@ class VioGpuVidPN
     PUSHORT m_ModeNumbers;
     USHORT m_CurrentModeIndex;
     USHORT m_CustomModeIndex;
-    BYTE m_EDIDs[MAX_CHILDREN][EDID_RAW_BLOCK_SIZE];
-    BOOLEAN m_bEDID;
+    BYTE m_edid[sizeof(GPU_RESP_EDID::edid)] = {};
+    ULONG m_edidSize = 0;
+    EDID_MODE m_modes[128] = {};
 
     DXGK_DISPLAY_INFORMATION m_SystemDisplayInfo;
     D3DDDI_VIDEO_PRESENT_SOURCE_ID m_SystemDisplaySourceId;
@@ -157,12 +158,13 @@ class VioGpuVidPN
     volatile LONG m_shouldFlip = 0;
 
 
-    volatile LONG m_shouldFlipStop = 1;
+    void CommitTiming(ULONG rate, ULONG lines);
     KSPIN_LOCK m_vsyncTimerLock;
-    KTIMER m_vsyncNotifyTimer;
-    KDPC m_vsyncNotifyDpc;
-    ULONG m_timerRes = 0;
-    LARGE_INTEGER next_vsync_time = {0};
+    PEX_TIMER m_timer = NULL;
+    volatile LONG m_refreshRate = 60;
+    ULONG m_lines = 1080;
+    LONG64 m_due = 0;
+    bool m_flipInProgress = false;
     /* kSourceAddressQueueSize must be power of 2 */
     static const LONG kSourceAddressQueueSize = 16;
     PHYSICAL_ADDRESS m_sourceAddressQueue[kSourceAddressQueueSize] = {};

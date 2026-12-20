@@ -916,8 +916,7 @@ NTSTATUS VioGpuAllocation::DescribeAllocation(DXGKARG_DESCRIBEALLOCATION *pDescr
     pDescribeAllocation->MultisampleMethod.NumQualityLevels = 2;
     pDescribeAllocation->MultisampleMethod.NumSamples = 2;
 
-    pDescribeAllocation->RefreshRate.Numerator = 148500000;
-    pDescribeAllocation->RefreshRate.Denominator = 2475000;
+    pDescribeAllocation->RefreshRate = {m_adapter->vidpn.RefreshRate(), 1};
 
     return STATUS_SUCCESS;
 };

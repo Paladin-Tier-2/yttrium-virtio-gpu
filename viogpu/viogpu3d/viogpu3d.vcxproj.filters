@@ -61,6 +61,9 @@
     <ClCompile Include="..\common\edid.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\common\edid_timings.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\common\baseobj.h">
@@ -103,6 +106,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="viogpu_vidpn.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\common\edid_timings.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="viogpu_timing.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\common\virgl_hw.h">
