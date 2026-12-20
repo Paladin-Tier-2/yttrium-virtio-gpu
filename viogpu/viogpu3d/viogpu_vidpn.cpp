@@ -1883,15 +1883,26 @@ void VioGpuVidPN::VsyncTick(PEX_TIMER timer, PVOID context)
         LONG64 period = VioGpuTiming::Period(vidpn->RefreshRate());
         vidpn->m_due = VioGpuTiming::NextVSync(now + period / 2, period);
     }
+    // The timer is rearmed before the potentially slow queue submission.
+    // If the previous flip is still in progress, skip this tick rather
+    // than submitting two primary addresses concurrently.
+    bool submit = due && !vidpn->m_flipInProgress;
+    if (submit)
+    {
+        vidpn->m_flipInProgress = true;
+    }
     ExSetTimer(timer, now - vidpn->m_due, 0, NULL);
     KeReleaseSpinLockFromDpcLevel(&vidpn->m_vsyncTimerLock);
 
-    if (due)
+    if (submit)
     {
         vidpn->Flip();
         InterlockedExchange(&vidpn->m_vsync, 1);
         // Keep Yttrium's CRTC interrupt and queued primary addresses together.
         vidpn->m_pAdapter->ctrlQueue.SubmitNop(NULL, NULL);
+        KeAcquireSpinLockAtDpcLevel(&vidpn->m_vsyncTimerLock);
+        vidpn->m_flipInProgress = false;
+        KeReleaseSpinLockFromDpcLevel(&vidpn->m_vsyncTimerLock);
     }
 }
 

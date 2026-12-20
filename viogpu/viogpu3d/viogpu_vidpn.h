@@ -164,6 +164,7 @@ class VioGpuVidPN
     volatile LONG m_refreshRate = 60;
     ULONG m_lines = 1080;
     LONG64 m_due = 0;
+    bool m_flipInProgress = false;
     /* kSourceAddressQueueSize must be power of 2 */
     static const LONG kSourceAddressQueueSize = 16;
     PHYSICAL_ADDRESS m_sourceAddressQueue[kSourceAddressQueueSize] = {};

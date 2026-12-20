@@ -562,8 +562,12 @@ NTSTATUS VioGpuAdapter::SetPowerState(_In_ ULONG HardwareUid,
                         if (NT_SUCCESS(status))
                         {
                             status = vidpn.StartVsyncTimer();
+                            if (!NT_SUCCESS(status))
+                            {
+                                StopWorkThread();
+                            }
                         }
-                        else
+                        if (!NT_SUCCESS(status))
                         {
                             VioGpuAdapterClose();
                         }
