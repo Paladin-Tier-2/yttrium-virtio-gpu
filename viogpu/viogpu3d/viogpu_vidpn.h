@@ -77,7 +77,7 @@ class VioGpuVidPN
     PBYTE GetEdidData(UINT Idx);
 
     ULONG GetEdidSize() const { return m_edidSize; }
-    void SetVideoModeInfo(UINT Idx, PVIOGPU_DISP_MODE pModeInfo);
+    void SetVideoModeInfo(UINT Idx, const EDID_MODE &timing);
     BOOLEAN GetDisplayInfo(void);
     int ProcessEdid(void);
     void AddMode(USHORT width, USHORT height, USHORT rate, int &count);
