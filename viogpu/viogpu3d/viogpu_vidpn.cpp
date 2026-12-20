@@ -1069,119 +1069,42 @@ NTSTATUS VioGpuVidPN::AddSingleMonitorMode(_In_ CONST DXGKARG_RECOMMENDMONITORMO
 {
     PAGED_CODE();
 
-    NTSTATUS Status = STATUS_SUCCESS;
-    D3DKMDT_MONITOR_SOURCE_MODE *pMonitorSourceMode = NULL;
-    PVIDEO_MODE_INFORMATION pVbeModeInfo = NULL;
-
-    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
-
-    Status = pRecommendMonitorModes->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(pRecommendMonitorModes->hMonitorSourceModeSet,
-                                                                                          &pMonitorSourceMode);
-    if (!NT_SUCCESS(Status))
+    const auto *api = pRecommendMonitorModes->pMonitorSourceModeSetInterface;
+    auto set = pRecommendMonitorModes->hMonitorSourceModeSet;
+    // Windows may already have the preferred size in its monitor mode set.
+    // A duplicate there must not suppress the other rates for that size.
+    for (UINT i = 0; i < GetModeCount(); ++i)
     {
-        DbgPrint(TRACE_LEVEL_ERROR,
-                 ("pfnCreateNewModeInfo failed with Status = 0x%X, hMonitorSourceModeSet = 0x%llu\n",
-                  Status,
-                  LONG_PTR(pRecommendMonitorModes->hMonitorSourceModeSet)));
-        return Status;
-    }
-
-    pVbeModeInfo = &m_ModeInfo[m_CustomModeIndex];
-
-    BuildVideoSignalInfo(&pMonitorSourceMode->VideoSignalInfo, pVbeModeInfo);
-
-    pMonitorSourceMode->Origin = D3DKMDT_MCO_DRIVER;
-    pMonitorSourceMode->Preference = D3DKMDT_MP_PREFERRED;
-    pMonitorSourceMode->ColorBasis = D3DKMDT_CB_SRGB;
-    pMonitorSourceMode->ColorCoeffDynamicRanges.FirstChannel = 8;
-    pMonitorSourceMode->ColorCoeffDynamicRanges.SecondChannel = 8;
-    pMonitorSourceMode->ColorCoeffDynamicRanges.ThirdChannel = 8;
-    pMonitorSourceMode->ColorCoeffDynamicRanges.FourthChannel = 8;
-
-    Status = pRecommendMonitorModes->pMonitorSourceModeSetInterface->pfnAddMode(pRecommendMonitorModes->hMonitorSourceModeSet,
-                                                                                pMonitorSourceMode);
-    if (!NT_SUCCESS(Status))
-    {
-        if (Status != STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET)
+        const UINT index = i == 0 ? m_CustomModeIndex : i - 1;
+        D3DKMDT_MONITOR_SOURCE_MODE *mode = NULL;
+        NTSTATUS status = api->pfnCreateNewModeInfo(set, &mode);
+        if (!NT_SUCCESS(status))
         {
-            DbgPrint(TRACE_LEVEL_ERROR,
-                     ("pfnAddMode failed with Status = 0x%X, hMonitorSourceModeSet = 0x%llu, pMonitorSourceMode = "
-                      "0x%p\n",
-                      Status,
-                      LONG_PTR(pRecommendMonitorModes->hMonitorSourceModeSet),
-                      pMonitorSourceMode));
+            return status;
         }
-        else
+        BuildVideoSignalInfo(&mode->VideoSignalInfo, &m_ModeInfo[index]);
+        mode->Origin = D3DKMDT_MCO_DRIVER;
+        mode->Preference = i == 0 ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
+        mode->ColorBasis = D3DKMDT_CB_SRGB;
+        mode->ColorCoeffDynamicRanges.FirstChannel = 8;
+        mode->ColorCoeffDynamicRanges.SecondChannel = 8;
+        mode->ColorCoeffDynamicRanges.ThirdChannel = 8;
+        mode->ColorCoeffDynamicRanges.FourthChannel = 8;
+        status = api->pfnAddMode(set, mode);
+        if (!NT_SUCCESS(status))
         {
-            Status = STATUS_SUCCESS;
-        }
-
-        NTSTATUS TempStatus = pRecommendMonitorModes->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(pRecommendMonitorModes->hMonitorSourceModeSet,
-                                                                                                         pMonitorSourceMode);
-        UNREFERENCED_PARAMETER(TempStatus);
-        NT_ASSERT(NT_SUCCESS(TempStatus));
-        return Status;
-    }
-
-    for (UINT Idx = 0; Idx < m_CustomModeIndex; ++Idx)
-    {
-        pVbeModeInfo = &m_ModeInfo[Idx];
-        const auto &custom = m_ModeInfo[m_CustomModeIndex];
-        if (pVbeModeInfo->Frequency == custom.Frequency && pVbeModeInfo->VisScreenWidth == custom.VisScreenWidth &&
-            pVbeModeInfo->VisScreenHeight == custom.VisScreenHeight)
-        {
-            continue;
-        }
-
-        Status = pRecommendMonitorModes->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(pRecommendMonitorModes->hMonitorSourceModeSet,
-                                                                                              &pMonitorSourceMode);
-        if (!NT_SUCCESS(Status))
-        {
-            DbgPrint(TRACE_LEVEL_ERROR,
-                     ("pfnCreateNewModeInfo failed with Status = 0x%X, hMonitorSourceModeSet = 0x%llu\n",
-                      Status,
-                      LONG_PTR(pRecommendMonitorModes->hMonitorSourceModeSet)));
-            return Status;
-        }
-
-        DbgPrint(TRACE_LEVEL_INFORMATION,
-                 ("%s: add pref mode, dimensions %ux%u, taken from DxgkCbAcquirePostDisplayOwnership at StartDevice\n",
-                  __FUNCTION__,
-                  pVbeModeInfo->VisScreenWidth,
-                  pVbeModeInfo->VisScreenHeight));
-
-        BuildVideoSignalInfo(&pMonitorSourceMode->VideoSignalInfo, pVbeModeInfo);
-
-        pMonitorSourceMode->Origin = D3DKMDT_MCO_DRIVER;
-        pMonitorSourceMode->Preference = D3DKMDT_MP_NOTPREFERRED;
-        pMonitorSourceMode->ColorBasis = D3DKMDT_CB_SRGB;
-        pMonitorSourceMode->ColorCoeffDynamicRanges.FirstChannel = 8;
-        pMonitorSourceMode->ColorCoeffDynamicRanges.SecondChannel = 8;
-        pMonitorSourceMode->ColorCoeffDynamicRanges.ThirdChannel = 8;
-        pMonitorSourceMode->ColorCoeffDynamicRanges.FourthChannel = 8;
-
-        Status = pRecommendMonitorModes->pMonitorSourceModeSetInterface->pfnAddMode(pRecommendMonitorModes->hMonitorSourceModeSet,
-                                                                                    pMonitorSourceMode);
-        if (!NT_SUCCESS(Status))
-        {
-            if (Status != STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET)
+            NTSTATUS released = api->pfnReleaseModeInfo(set, mode);
+            if (status != STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET)
             {
-                DbgPrint(TRACE_LEVEL_ERROR,
-                         ("pfnAddMode failed with Status = 0x%X, hMonitorSourceModeSet = 0x%llu, pMonitorSourceMode = "
-                          "0x%p\n",
-                          Status,
-                          LONG_PTR(pRecommendMonitorModes->hMonitorSourceModeSet),
-                          pMonitorSourceMode));
+                return status;
             }
-
-            Status = pRecommendMonitorModes->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(pRecommendMonitorModes->hMonitorSourceModeSet,
-                                                                                                pMonitorSourceMode);
-            NT_ASSERT(NT_SUCCESS(Status));
+            if (!NT_SUCCESS(released))
+            {
+                return released;
+            }
         }
     }
-
-    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
-    return Status;
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS VioGpuVidPN::EnumVidPnCofuncModality(_In_ CONST DXGKARG_ENUMVIDPNCOFUNCMODALITY *CONST pEnumCofuncModality)
