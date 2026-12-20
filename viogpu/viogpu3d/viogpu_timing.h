@@ -32,15 +32,19 @@
 // virtio-win/kvm-guest-drivers-windows b225915f76 and 918c70dc91.
 namespace VioGpuTiming
 {
+constexpr ULONG DefaultRefreshRate = 60;
+constexpr ULONG MaximumRefreshRate = 240;
+constexpr LONG64 TicksPerSecond = 10000000LL; // 100 ns units
+
 inline ULONG RefreshRateOf(const D3DDDI_RATIONAL &frequency)
 {
     if (!frequency.Denominator || frequency.Denominator == D3DKMDT_FREQUENCY_NOTSPECIFIED ||
         frequency.Numerator == D3DKMDT_FREQUENCY_NOTSPECIFIED)
     {
-        return 60;
+        return DefaultRefreshRate;
     }
-    ULONG rate = (ULONG)(((ULONG64)frequency.Numerator + frequency.Denominator / 2) / frequency.Denominator);
-    return rate >= 60 && rate <= 240 ? rate : 60;
+    const ULONG rate = (ULONG)(((ULONG64)frequency.Numerator + frequency.Denominator / 2) / frequency.Denominator);
+    return rate >= DefaultRefreshRate && rate <= MaximumRefreshRate ? rate : DefaultRefreshRate;
 }
 
 inline LONG64 InterruptTime()
@@ -51,7 +55,7 @@ inline LONG64 InterruptTime()
 
 inline LONG64 Period(ULONG rate)
 {
-    return 10000000LL / rate;
+    return TicksPerSecond / rate;
 }
 
 // Align each tick to the same interrupt-time grid as GetScanLine. After
@@ -63,9 +67,10 @@ inline LONG64 NextVSync(LONG64 now, LONG64 period)
 
 inline void ScanLine(DXGKARG_GETSCANLINE *result, LONG64 now, ULONG rate, ULONG lines)
 {
-    LONG64 period = Period(rate);
-    LONG64 blank = period / 10;
-    LONG64 phase = now % period;
+    const LONG64 period = Period(rate);
+    // Model a virtual retrace over the first tenth of each timing period.
+    const LONG64 blank = period / 10;
+    const LONG64 phase = now % period;
     result->InVerticalBlank = phase < blank;
     result->ScanLine = phase < blank ? 0 : (UINT)(lines * (phase - blank) / (period - blank));
 }
