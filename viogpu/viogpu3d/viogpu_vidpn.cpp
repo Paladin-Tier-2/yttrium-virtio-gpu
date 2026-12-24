@@ -30,6 +30,7 @@ VioGpuVidPN::VioGpuVidPN(VioGpuAdapter *adapter)
     m_ModeNumbers = NULL;
     m_CurrentModeIndex = 0;
     m_CustomModeIndex = 0;
+    m_CustomRateModeIndex = 0;
     m_pFrameBuf = NULL;
 
     m_SystemDisplaySourceId = D3DDDI_ID_UNINITIALIZED;
@@ -49,6 +50,7 @@ VioGpuVidPN::~VioGpuVidPN()
 
     m_CurrentModeIndex = 0;
     m_CustomModeIndex = 0;
+    m_CustomRateModeIndex = 0;
     m_ModeCount = 0;
 
     m_ModeInfo = NULL;
@@ -589,7 +591,9 @@ NTSTATUS VioGpuVidPN::GetModeList(DXGK_DISPLAY_INFORMATION *pDispInfo)
 
     ModeCount = ProcessEdid();
 
-    ModeCount++;
+    // Reserve two custom slots so dynamic resizes and UIInfo rate changes can
+    // advertise both a 60 Hz source-compatible mode and the host EDID rate.
+    ModeCount += 2;
 
     m_ModeInfo = new (PagedPool) VIDEO_MODE_INFORMATION[ModeCount];
     if (!m_ModeInfo)
@@ -618,7 +622,7 @@ NTSTATUS VioGpuVidPN::GetModeList(DXGK_DISPLAY_INFORMATION *pDispInfo)
     pDispInfo->Pitch = (BPPFromPixelFormat(pDispInfo->ColorFormat) / BITS_PER_BYTE) * pDispInfo->Width;
 
 
-    for (USHORT indx = 0; indx < ModeCount - 1; indx++)
+    for (USHORT indx = 0; indx < ModeCount - 2; indx++)
     {
 
         const EDID_MODE &timing = m_modes[indx];
@@ -630,10 +634,16 @@ NTSTATUS VioGpuVidPN::GetModeList(DXGK_DISPLAY_INFORMATION *pDispInfo)
         }
     }
 
-    m_CustomModeIndex = (USHORT)(ModeCount - 1);
+    m_CustomModeIndex = (USHORT)(ModeCount - 2);
+    m_CustomRateModeIndex = (USHORT)(ModeCount - 1);
 
     m_ModeNumbers[m_CustomModeIndex] = m_CustomModeIndex;
-    memcpy(&m_ModeInfo[m_CustomModeIndex], &m_ModeInfo[m_CurrentModeIndex], sizeof(VIDEO_MODE_INFORMATION));
+    m_ModeNumbers[m_CustomRateModeIndex] = m_CustomRateModeIndex;
+    EDID_MODE initCustom = {(USHORT)m_ModeInfo[m_CurrentModeIndex].VisScreenWidth,
+                            (USHORT)m_ModeInfo[m_CurrentModeIndex].VisScreenHeight,
+                            60};
+    SetVideoModeInfo(m_CustomModeIndex, initCustom);
+    SetVideoModeInfo(m_CustomRateModeIndex, initCustom);
 
     m_ModeCount = ModeCount;
     DbgPrint(TRACE_LEVEL_INFORMATION, ("ModeCount filtered %d\n", m_ModeCount));
@@ -1009,14 +1019,20 @@ NTSTATUS VioGpuVidPN::AddSingleTargetMode(_In_ CONST DXGK_VIDPNTARGETMODESET_INT
     D3DKMDT_VIDPN_TARGET_MODE *pVidPnTargetModeInfo = NULL;
     NTSTATUS Status = STATUS_SUCCESS;
 
+    const UINT preferredIndex = PreferredCustomIndex();
+    const auto &preferred = m_ModeInfo[preferredIndex];
     for (UINT ModeIndex = 0; ModeIndex < GetModeCount(); ++ModeIndex)
     {
         PVIDEO_MODE_INFORMATION pModeInfo = &m_ModeInfo[ModeIndex];
-        // The custom slot can duplicate an EDID size at 60 Hz. Keep the
+        // A custom slot can duplicate an earlier EDID timing. Keep the
         // preferred copy, since VidPN rejects a second identical timing.
-        const auto &custom = m_ModeInfo[m_CustomModeIndex];
-        if (ModeIndex != m_CustomModeIndex && pModeInfo->Frequency == custom.Frequency &&
-            pModeInfo->VisScreenWidth == custom.VisScreenWidth && pModeInfo->VisScreenHeight == custom.VisScreenHeight)
+        if (ModeIndex != preferredIndex && pModeInfo->Frequency == preferred.Frequency &&
+            pModeInfo->VisScreenWidth == preferred.VisScreenWidth &&
+            pModeInfo->VisScreenHeight == preferred.VisScreenHeight)
+        {
+            continue;
+        }
+        if (ModeIndex == m_CustomRateModeIndex && m_CustomRateModeIndex != preferredIndex)
         {
             continue;
         }
@@ -1040,7 +1056,7 @@ NTSTATUS VioGpuVidPN::AddSingleTargetMode(_In_ CONST DXGK_VIDPNTARGETMODESET_INT
         }
         BuildVideoSignalInfo(&pVidPnTargetModeInfo->VideoSignalInfo, pModeInfo);
 
-        pVidPnTargetModeInfo->Preference = ModeIndex == m_CustomModeIndex
+        pVidPnTargetModeInfo->Preference = ModeIndex == preferredIndex
                                                 ? D3DKMDT_MP_PREFERRED
                                                 : D3DKMDT_MP_NOTPREFERRED;
 
@@ -1071,11 +1087,12 @@ NTSTATUS VioGpuVidPN::AddSingleMonitorMode(_In_ CONST DXGKARG_RECOMMENDMONITORMO
 
     const auto *api = pRecommendMonitorModes->pMonitorSourceModeSetInterface;
     auto set = pRecommendMonitorModes->hMonitorSourceModeSet;
+    const UINT preferredIndex = PreferredCustomIndex();
     // Windows may already have the preferred size in its monitor mode set.
     // A duplicate there must not suppress the other rates for that size.
     for (UINT i = 0; i < GetModeCount(); ++i)
     {
-        const UINT index = i == 0 ? m_CustomModeIndex : i - 1;
+        const UINT index = i == 0 ? preferredIndex : (i - 1 < preferredIndex ? i - 1 : i);
         D3DKMDT_MONITOR_SOURCE_MODE *mode = NULL;
         NTSTATUS status = api->pfnCreateNewModeInfo(set, &mode);
         if (!NT_SUCCESS(status))
@@ -1613,6 +1630,63 @@ PBYTE VioGpuVidPN::GetEdidData(UINT Id)
     return Id == 0 && m_edidSize ? m_edid : NULL;
 }
 
+UINT VioGpuVidPN::PreferredCustomIndex() const
+{
+    return m_ModeInfo[m_CustomRateModeIndex].Frequency > 60 ? m_CustomRateModeIndex : m_CustomModeIndex;
+}
+
+USHORT VioGpuVidPN::QueryDisplayRefreshRate(UINT scanout, USHORT xres, USHORT yres)
+{
+    PAGED_CODE();
+
+    if (!virtio_is_feature_enabled(m_pAdapter->m_u64HostFeatures, VIRTIO_GPU_F_EDID))
+    {
+        return 60;
+    }
+
+    PGPU_VBUFFER buf = NULL;
+    ULONG edidSize = 0;
+    if (m_pAdapter->ctrlQueue.AskEdidInfo(&buf, scanout) &&
+        m_pAdapter->ctrlQueue.GetEdidInfo(buf, scanout, m_displayEdid, sizeof(m_displayEdid)))
+    {
+        edidSize = EdidValidSize(m_displayEdid, sizeof(m_displayEdid));
+    }
+    if (buf)
+    {
+        m_pAdapter->ctrlQueue.ReleaseBuffer(buf);
+    }
+    if (!edidSize)
+    {
+        return 60;
+    }
+
+    if (scanout == 0)
+    {
+        RtlCopyMemory(m_edid, m_displayEdid, edidSize);
+        m_edidSize = edidSize;
+        m_edid[EDID_OFFSET_EXTENSIONS] = (UCHAR)(m_edidSize / EDID_BLOCK_SIZE - 1);
+        EdidSetChecksum(m_edid);
+    }
+
+    EDID_MODE timings[128], preferred = {};
+    ULONG n = EdidGetModes(m_displayEdid, edidSize, timings, ARRAYSIZE(timings), &preferred);
+    if (preferred.XResolution == xres && preferred.YResolution == yres && preferred.RefreshRate > 60 &&
+        preferred.RefreshRate <= 240)
+    {
+        return preferred.RefreshRate;
+    }
+    USHORT best = 60;
+    for (ULONG i = 0; i < n; ++i)
+    {
+        if (timings[i].XResolution == xres && timings[i].YResolution == yres && timings[i].RefreshRate > best &&
+            timings[i].RefreshRate <= 240)
+        {
+            best = timings[i].RefreshRate;
+        }
+    }
+    return best;
+}
+
 BOOLEAN VioGpuVidPN::GetDisplayInfo(void)
 {
     PAGED_CODE();
@@ -1631,8 +1705,9 @@ BOOLEAN VioGpuVidPN::GetDisplayInfo(void)
             m_pAdapter->ctrlQueue.ReleaseBuffer(vbuf);
             if (xres && yres)
             {
-                DbgPrint(TRACE_LEVEL_FATAL, ("---> %s (%dx%d)\n", __FUNCTION__, xres, yres));
-                SetCustomDisplay((USHORT)xres, (USHORT)yres);
+                USHORT rate = QueryDisplayRefreshRate(i, (USHORT)xres, (USHORT)yres);
+                DbgPrint(TRACE_LEVEL_FATAL, ("---> %s (%dx%d @ %u Hz)\n", __FUNCTION__, xres, yres, rate));
+                SetCustomDisplay((USHORT)xres, (USHORT)yres, rate);
             }
         }
     }
@@ -1719,9 +1794,14 @@ void VioGpuVidPN::SetVideoModeInfo(UINT Idx, const EDID_MODE &timing)
     pMode->ScreenStride = (timing.XResolution * 4 + 3) & ~0x3;
 }
 
-void VioGpuVidPN::SetCustomDisplay(_In_ USHORT xres, _In_ USHORT yres)
+void VioGpuVidPN::SetCustomDisplay(_In_ USHORT xres, _In_ USHORT yres, _In_ USHORT refreshRate)
 {
     PAGED_CODE();
+
+    if (m_ModeCount < 2)
+    {
+        return;
+    }
 
     EDID_MODE tmpModeInfo = {0, 0, 60};
 
@@ -1733,12 +1813,24 @@ void VioGpuVidPN::SetCustomDisplay(_In_ USHORT xres, _In_ USHORT yres)
     tmpModeInfo.XResolution = m_pAdapter->IsFlexResolution() ? xres : max(MIN_WIDTH_SIZE, xres);
     tmpModeInfo.YResolution = m_pAdapter->IsFlexResolution() ? yres : max(MIN_HEIGHT_SIZE, yres);
 
-    m_CustomModeIndex = (USHORT)(m_ModeCount - 1);
+    m_CustomModeIndex = (USHORT)(m_ModeCount - 2);
+    m_CustomRateModeIndex = (USHORT)(m_ModeCount - 1);
 
     DbgPrint(TRACE_LEVEL_FATAL,
-             ("%s - %d (%dx%d)\n", __FUNCTION__, m_CustomModeIndex, tmpModeInfo.XResolution, tmpModeInfo.YResolution));
+             ("%s - %d (%dx%d @ %u Hz)\n",
+              __FUNCTION__,
+              m_CustomModeIndex,
+              tmpModeInfo.XResolution,
+              tmpModeInfo.YResolution,
+              refreshRate));
 
     SetVideoModeInfo(m_CustomModeIndex, tmpModeInfo);
+    EDID_MODE rateModeInfo = tmpModeInfo;
+    if (refreshRate > 60 && refreshRate <= 240)
+    {
+        rateModeInfo.RefreshRate = refreshRate;
+    }
+    SetVideoModeInfo(m_CustomRateModeIndex, rateModeInfo);
 }
 
 PAGED_CODE_SEG_END

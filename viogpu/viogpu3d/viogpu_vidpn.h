@@ -81,7 +81,7 @@ class VioGpuVidPN
     BOOLEAN GetDisplayInfo(void);
     int ProcessEdid(void);
     void AddMode(USHORT width, USHORT height, USHORT rate, int &count);
-    void SetCustomDisplay(_In_ USHORT xres, _In_ USHORT yres);
+    void SetCustomDisplay(_In_ USHORT xres, _In_ USHORT yres, _In_ USHORT refreshRate = 60);
 
     NTSTATUS EscapeCustomResoulution(VIOGPU_DISP_MODE *resolution);
 
@@ -133,6 +133,8 @@ class VioGpuVidPN
                                  D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId);
     D3DDDI_VIDEO_PRESENT_SOURCE_ID FindSourceForTarget(D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, BOOLEAN DefaultToZero);
     VOID BuildVideoSignalInfo(D3DKMDT_VIDEO_SIGNAL_INFO *pVideoSignalInfo, PVIDEO_MODE_INFORMATION pModeInfo);
+    USHORT QueryDisplayRefreshRate(UINT scanout, USHORT xres, USHORT yres);
+    UINT PreferredCustomIndex() const;
 
     VioGpuAdapter *m_pAdapter;
     DXGKRNL_INTERFACE *m_pDxgkInterface;
@@ -144,7 +146,9 @@ class VioGpuVidPN
     PUSHORT m_ModeNumbers;
     USHORT m_CurrentModeIndex;
     USHORT m_CustomModeIndex;
+    USHORT m_CustomRateModeIndex;
     BYTE m_edid[sizeof(GPU_RESP_EDID::edid)] = {};
+    BYTE m_displayEdid[sizeof(GPU_RESP_EDID::edid)] = {};
     ULONG m_edidSize = 0;
     EDID_MODE m_modes[128] = {};
 
