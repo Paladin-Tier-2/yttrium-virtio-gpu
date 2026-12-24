@@ -37,10 +37,10 @@ inline ULONG RefreshRateOf(const D3DDDI_RATIONAL &frequency)
     if (!frequency.Denominator || frequency.Denominator == D3DKMDT_FREQUENCY_NOTSPECIFIED ||
         frequency.Numerator == D3DKMDT_FREQUENCY_NOTSPECIFIED)
     {
-        return 60;
+        return 0;
     }
     ULONG rate = (ULONG)(((ULONG64)frequency.Numerator + frequency.Denominator / 2) / frequency.Denominator);
-    return rate >= 60 && rate <= 240 ? rate : 60;
+    return rate >= 60 && rate <= 240 ? rate : 0;
 }
 
 inline LONG64 InterruptTime()

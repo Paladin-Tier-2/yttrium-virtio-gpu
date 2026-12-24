@@ -134,6 +134,7 @@ class VioGpuVidPN
     D3DDDI_VIDEO_PRESENT_SOURCE_ID FindSourceForTarget(D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, BOOLEAN DefaultToZero);
     VOID BuildVideoSignalInfo(D3DKMDT_VIDEO_SIGNAL_INFO *pVideoSignalInfo, PVIDEO_MODE_INFORMATION pModeInfo);
     USHORT QueryDisplayRefreshRate(UINT scanout, USHORT xres, USHORT yres);
+    bool IsAlternateTiming(UINT index, UINT preferred) const;
     UINT PreferredCustomIndex() const;
 
     VioGpuAdapter *m_pAdapter;

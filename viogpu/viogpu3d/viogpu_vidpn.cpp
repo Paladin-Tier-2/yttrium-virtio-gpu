@@ -362,11 +362,19 @@ NTSTATUS VioGpuVidPN::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN *CONST pCommitV
             goto CommitVidPnExit;
         }
 
-        ULONG rate = 60;
+        ULONG rate = 0;
         Status = PinnedRefresh(pCommitVidPn->hFunctionalVidPn, pVidPnInterface, TargetId, rate);
         if (!NT_SUCCESS(Status))
         {
             goto CommitVidPnExit;
+        }
+        if (!rate)
+        {
+            const auto &size = pPinnedVidPnSourceModeInfo->Format.Graphics.PrimSurfSize;
+            const auto &host = m_ModeInfo[PreferredCustomIndex()];
+            rate = size.cx == host.VisScreenWidth && size.cy == host.VisScreenHeight ? host.Frequency : 60;
+            DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_WARNING_LEVEL,
+                       "Yttrium: %s: unspecified target timing, using %u Hz\n", __FUNCTION__, rate);
         }
         Status = SetSourceModeAndPath(pPinnedVidPnSourceModeInfo, pVidPnPresentPath);
         if (!NT_SUCCESS(Status))
@@ -1020,19 +1028,10 @@ NTSTATUS VioGpuVidPN::AddSingleTargetMode(_In_ CONST DXGK_VIDPNTARGETMODESET_INT
     NTSTATUS Status = STATUS_SUCCESS;
 
     const UINT preferredIndex = PreferredCustomIndex();
-    const auto &preferred = m_ModeInfo[preferredIndex];
     for (UINT ModeIndex = 0; ModeIndex < GetModeCount(); ++ModeIndex)
     {
         PVIDEO_MODE_INFORMATION pModeInfo = &m_ModeInfo[ModeIndex];
-        // A custom slot can duplicate an earlier EDID timing. Keep the
-        // preferred copy, since VidPN rejects a second identical timing.
-        if (ModeIndex != preferredIndex && pModeInfo->Frequency == preferred.Frequency &&
-            pModeInfo->VisScreenWidth == preferred.VisScreenWidth &&
-            pModeInfo->VisScreenHeight == preferred.VisScreenHeight)
-        {
-            continue;
-        }
-        if (ModeIndex == m_CustomRateModeIndex && m_CustomRateModeIndex != preferredIndex)
+        if (IsAlternateTiming(ModeIndex, preferredIndex))
         {
             continue;
         }
@@ -1088,11 +1087,13 @@ NTSTATUS VioGpuVidPN::AddSingleMonitorMode(_In_ CONST DXGKARG_RECOMMENDMONITORMO
     const auto *api = pRecommendMonitorModes->pMonitorSourceModeSetInterface;
     auto set = pRecommendMonitorModes->hMonitorSourceModeSet;
     const UINT preferredIndex = PreferredCustomIndex();
-    // Windows may already have the preferred size in its monitor mode set.
-    // A duplicate there must not suppress the other rates for that size.
     for (UINT i = 0; i < GetModeCount(); ++i)
     {
         const UINT index = i == 0 ? preferredIndex : (i - 1 < preferredIndex ? i - 1 : i);
+        if (IsAlternateTiming(index, preferredIndex))
+        {
+            continue;
+        }
         D3DKMDT_MONITOR_SOURCE_MODE *mode = NULL;
         NTSTATUS status = api->pfnCreateNewModeInfo(set, &mode);
         if (!NT_SUCCESS(status))
@@ -1630,6 +1631,16 @@ PBYTE VioGpuVidPN::GetEdidData(UINT Id)
     return Id == 0 && m_edidSize ? m_edid : NULL;
 }
 
+// CCD can restore any valid timing from its per-resolution database, even
+// over a preferred mode. Offer only the negotiated timing for the host size
+// in both mode sets. The 60 Hz source entry still supplies the pixel formats.
+bool VioGpuVidPN::IsAlternateTiming(UINT index, UINT preferred) const
+{
+    return index != preferred &&
+           m_ModeInfo[index].VisScreenWidth == m_ModeInfo[preferred].VisScreenWidth &&
+           m_ModeInfo[index].VisScreenHeight == m_ModeInfo[preferred].VisScreenHeight;
+}
+
 UINT VioGpuVidPN::PreferredCustomIndex() const
 {
     return m_ModeInfo[m_CustomRateModeIndex].Frequency > 60 ? m_CustomRateModeIndex : m_CustomModeIndex;
@@ -1641,6 +1652,8 @@ USHORT VioGpuVidPN::QueryDisplayRefreshRate(UINT scanout, USHORT xres, USHORT yr
 
     if (!virtio_is_feature_enabled(m_pAdapter->m_u64HostFeatures, VIRTIO_GPU_F_EDID))
     {
+        DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_WARNING_LEVEL,
+                   "Yttrium: %s: EDID unavailable, using 60 Hz\n", __FUNCTION__);
         return 60;
     }
 
@@ -1657,6 +1670,8 @@ USHORT VioGpuVidPN::QueryDisplayRefreshRate(UINT scanout, USHORT xres, USHORT yr
     }
     if (!edidSize)
     {
+        DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_WARNING_LEVEL,
+                   "Yttrium: %s: invalid EDID, using 60 Hz\n", __FUNCTION__);
         return 60;
     }
 
@@ -1670,7 +1685,7 @@ USHORT VioGpuVidPN::QueryDisplayRefreshRate(UINT scanout, USHORT xres, USHORT yr
 
     EDID_MODE timings[128], preferred = {};
     ULONG n = EdidGetModes(m_displayEdid, edidSize, timings, ARRAYSIZE(timings), &preferred);
-    if (preferred.XResolution == xres && preferred.YResolution == yres && preferred.RefreshRate > 60 &&
+    if (preferred.XResolution == xres && preferred.YResolution == yres && preferred.RefreshRate >= 60 &&
         preferred.RefreshRate <= 240)
     {
         return preferred.RefreshRate;
@@ -1683,6 +1698,11 @@ USHORT VioGpuVidPN::QueryDisplayRefreshRate(UINT scanout, USHORT xres, USHORT yr
         {
             best = timings[i].RefreshRate;
         }
+    }
+    if (best == 60)
+    {
+        DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_WARNING_LEVEL,
+                   "Yttrium: %s: no preferred timing for %ux%u, using 60 Hz\n", __FUNCTION__, xres, yres);
     }
     return best;
 }

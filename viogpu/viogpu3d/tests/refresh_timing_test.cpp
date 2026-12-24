@@ -27,12 +27,12 @@ ULONG64 KeQueryInterruptTimePrecise(ULONG64 *);
 int main()
 {
     using namespace VioGpuTiming;
-    assert(RefreshRateOf({0, 0}) == 60);
-    assert(RefreshRateOf({D3DKMDT_FREQUENCY_NOTSPECIFIED, 1}) == 60);
+    assert(RefreshRateOf({0, 0}) == 0);
+    assert(RefreshRateOf({D3DKMDT_FREQUENCY_NOTSPECIFIED, 1}) == 0);
     assert(RefreshRateOf({120000, 1001}) == 120);
     assert(RefreshRateOf({240, 1}) == 240);
-    assert(RefreshRateOf({241, 1}) == 60);
-    assert(RefreshRateOf({30, 1}) == 60);
+    assert(RefreshRateOf({241, 1}) == 0);
+    assert(RefreshRateOf({30, 1}) == 0);
 
     for (ULONG hz = 60; hz <= 240; ++hz)
     {
