@@ -166,7 +166,6 @@ VioGpuAdapter::VioGpuAdapter(_In_ DEVICE_OBJECT *pPhysicalDeviceObject)
     RtlZeroMemory(&m_DxgkInterface, sizeof(m_DxgkInterface));
     RtlZeroMemory(&m_DeviceInfo, sizeof(m_DeviceInfo));
     RtlZeroMemory(&m_PointerShape, sizeof(m_PointerShape));
-    m_VsyncInterruptEnabled = 1;
     KeInitializeSpinLock(&m_ctrlStageListLock);
     InitializeListHead(&m_ctrlStageReadyList);
 
@@ -819,6 +818,7 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
 
                 pDriverCaps->SupportDirectFlip = 1;
                 pDriverCaps->SchedulingCaps.MultiEngineAware = 1;
+                pDriverCaps->SchedulingCaps.VSyncPowerSaveAware = 1;
                 pDriverCaps->SchedulingCaps.PreemptionAware = 1;
                 pDriverCaps->PreemptionCaps.GraphicsPreemptionGranularity =
                     D3DKMDT_GRAPHICS_PREEMPTION_DMA_BUFFER_BOUNDARY;
@@ -3215,18 +3215,15 @@ BOOLEAN VioGpuAdapter::InterruptRoutine(_In_ ULONG MessageNumber)
                 CtrlStagePushFromIsr(pvbuf, len);
             }
         }
-        if (IsVsyncInterruptEnabled())
+        if (vidpn.vsyncInterrupt.Consume())
         {
-            if (InterlockedExchange(&vidpn.m_vsync, 0))
-            {
-                PHYSICAL_ADDRESS sourceAddress = {};
-                vidpn.DequeueSourceAddress(&sourceAddress);
-                DXGKARGCB_NOTIFY_INTERRUPT_DATA interrupt = {};
-                interrupt.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
-                interrupt.CrtcVsync.VidPnTargetId = 0;
-                interrupt.CrtcVsync.PhysicalAddress = sourceAddress;
-                m_DxgkInterface.DxgkCbNotifyInterrupt(m_DxgkInterface.DeviceHandle, &interrupt);
-            }
+            PHYSICAL_ADDRESS sourceAddress = {};
+            vidpn.DequeueSourceAddress(&sourceAddress);
+            DXGKARGCB_NOTIFY_INTERRUPT_DATA interrupt = {};
+            interrupt.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
+            interrupt.CrtcVsync.VidPnTargetId = 0;
+            interrupt.CrtcVsync.PhysicalAddress = sourceAddress;
+            m_DxgkInterface.DxgkCbNotifyInterrupt(m_DxgkInterface.DeviceHandle, &interrupt);
         }
         InterlockedOr((PLONG)&m_PendingWorks, intReason);
         m_DxgkInterface.DxgkCbQueueDpc(m_DxgkInterface.DeviceHandle);

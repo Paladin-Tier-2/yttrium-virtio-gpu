@@ -127,7 +127,6 @@ class VioGpuAdapter : IVioGpuPCI, public IVioGpuQueueSync
 #endif
 
     ULONG m_Id;
-    volatile LONG m_VsyncInterruptEnabled;
 
     LIST_ENTRY m_ctrlStageReadyList;
     KSPIN_LOCK m_ctrlStageListLock;
@@ -243,15 +242,6 @@ class VioGpuAdapter : IVioGpuPCI, public IVioGpuQueueSync
                                                  HANDLE ownerPid);
     UINT GetLastNotifiedFence(UINT nodeOrdinal, UINT engineOrdinal);
     BOOLEAN TrackDmaSubmission(VioGpuCommand *command);
-
-    void SetVsyncInterruptEnabled(BOOLEAN enabled)
-    {
-        InterlockedExchange((PLONG)&m_VsyncInterruptEnabled, enabled ? 1 : 0);
-    }
-    BOOLEAN IsVsyncInterruptEnabled() const
-    {
-        return m_VsyncInterruptEnabled != 0;
-    }
 
     CPciResources *GetPciResources(void)
     {

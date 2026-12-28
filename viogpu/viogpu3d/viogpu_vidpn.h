@@ -9,6 +9,7 @@
 #include "helper.h"
 #include "viogpu.h"
 #include "edid_timings.h"
+#include "viogpu_timing.h"
 
 class VioGpuAdapter;
 class VioGpuAllocation;
@@ -116,7 +117,7 @@ class VioGpuVidPN
     BOOLEAN QueueSourceAddress(PHYSICAL_ADDRESS address);
     BOOLEAN DequeueSourceAddress(PHYSICAL_ADDRESS *address);
     
-    volatile LONG m_vsync = 0;
+    VioGpuTiming::VSyncInterrupt vsyncInterrupt;
 
     NTSTATUS SetVidPnSourceAddress(const DXGKARG_SETVIDPNSOURCEADDRESS *pSetVidPnSourceAddress);
 

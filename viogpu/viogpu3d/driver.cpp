@@ -1317,10 +1317,11 @@ VioGpu3DDdiControlInterrupt(_In_ CONST HANDLE hAdapter,
     VIOGPU_ASSERT_CHK(hAdapter != NULL);
     VioGpuAdapter *pAdapter = reinterpret_cast<VioGpuAdapter *>(hAdapter);
 
-    if (InterruptType == DXGK_INTERRUPT_CRTC_VSYNC)
+    if (InterruptType != DXGK_INTERRUPT_CRTC_VSYNC)
     {
-        pAdapter->SetVsyncInterruptEnabled(EnableInterrupt);
+        return STATUS_NOT_IMPLEMENTED;
     }
+    pAdapter->vidpn.vsyncInterrupt.Enable(EnableInterrupt != FALSE);
     return STATUS_SUCCESS;
 };
 

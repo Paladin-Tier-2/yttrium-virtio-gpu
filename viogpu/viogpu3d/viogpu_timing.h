@@ -32,6 +32,35 @@
 // virtio-win/kvm-guest-drivers-windows b225915f76 and 918c70dc91.
 namespace VioGpuTiming
 {
+// The timer and ISR run at different IRQLs. Keep the interrupt mask and
+// pending bit in one word so a disabled tick cannot survive a re-enable.
+class VSyncInterrupt
+{
+  public:
+    void Enable(bool enabled)
+    {
+        if (enabled)
+            InterlockedCompareExchange(&m_state, Armed, Masked);
+        else
+            InterlockedExchange(&m_state, Masked);
+    }
+
+    bool Signal()
+    {
+        // Retry the interrupt NOP next tick if the queue was full.
+        return InterlockedCompareExchange(&m_state, Pending, Armed) != Masked;
+    }
+
+    bool Consume()
+    {
+        return InterlockedCompareExchange(&m_state, Armed, Pending) == Pending;
+    }
+
+  private:
+    enum : LONG { Masked, Armed, Pending };
+    volatile LONG m_state = Armed;
+};
+
 inline ULONG RefreshRateOf(const D3DDDI_RATIONAL &frequency)
 {
     if (!frequency.Denominator || frequency.Denominator == D3DKMDT_FREQUENCY_NOTSPECIFIED ||

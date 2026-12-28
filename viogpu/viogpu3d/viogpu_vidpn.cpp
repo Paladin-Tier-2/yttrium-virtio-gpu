@@ -12,8 +12,6 @@
 #include "edid.h"
 #include "trace.h"
 
-#include "viogpu_timing.h"
-
 PAGED_CODE_SEG_BEGIN
 
 VioGpuVidPN::VioGpuVidPN(VioGpuAdapter *adapter)
@@ -2009,9 +2007,11 @@ void VioGpuVidPN::VsyncTick(PEX_TIMER timer, PVOID context)
     if (submit)
     {
         vidpn->Flip();
-        InterlockedExchange(&vidpn->m_vsync, 1);
-        // Keep Yttrium's CRTC interrupt and queued primary addresses together.
-        vidpn->m_pAdapter->ctrlQueue.SubmitNop(NULL, NULL);
+        // Flips still latch on the timing grid while Windows masks VSync.
+        if (vidpn->vsyncInterrupt.Signal())
+        {
+            vidpn->m_pAdapter->ctrlQueue.SubmitNop(NULL, NULL);
+        }
         KeAcquireSpinLockAtDpcLevel(&vidpn->m_vsyncTimerLock);
         vidpn->m_flipInProgress = false;
         KeReleaseSpinLockFromDpcLevel(&vidpn->m_vsyncTimerLock);

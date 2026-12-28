@@ -6,6 +6,23 @@
 #include <cassert>
 #include <cstdint>
 
+using LONG = int32_t;
+
+// Model the return values of the WDK primitives for sequential transitions.
+LONG InterlockedExchange(volatile LONG *value, LONG next)
+{
+    LONG previous = *value;
+    *value = next;
+    return previous;
+}
+LONG InterlockedCompareExchange(volatile LONG *value, LONG next, LONG expected)
+{
+    LONG previous = *value;
+    if (previous == expected)
+        *value = next;
+    return previous;
+}
+
 using UINT = uint32_t;
 using ULONG = uint32_t;
 using LONG64 = int64_t;
@@ -27,6 +44,20 @@ ULONG64 KeQueryInterruptTimePrecise(ULONG64 *);
 int main()
 {
     using namespace VioGpuTiming;
+    VSyncInterrupt interrupt;
+    assert(!interrupt.Consume());
+    assert(interrupt.Signal());
+    interrupt.Enable(false);
+    assert(!interrupt.Signal());
+    assert(!interrupt.Consume());
+    interrupt.Enable(true);
+    assert(!interrupt.Consume());
+    assert(interrupt.Signal());
+    assert(interrupt.Signal());
+    interrupt.Enable(true);
+    assert(interrupt.Consume());
+    assert(!interrupt.Consume());
+
     assert(RefreshRateOf({0, 0}) == 0);
     assert(RefreshRateOf({D3DKMDT_FREQUENCY_NOTSPECIFIED, 1}) == 0);
     assert(RefreshRateOf({120000, 1001}) == 120);
